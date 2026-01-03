@@ -1,26 +1,54 @@
-from fastapi import FastAPI, APIRouter
+from fastapi import FastAPI, APIRouter, HTTPException
+from fastapi.responses import PlainTextResponse
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
-from motor.motor_asyncio import AsyncIOMotorClient
 import os
 import logging
 from pathlib import Path
 from pydantic import BaseModel, Field, ConfigDict
-from typing import List
+from typing import List, Optional
 import uuid
 from datetime import datetime, timezone
+from contextlib import asynccontextmanager
+
+# Import authentication and incident management
+from auth import include_auth_routes, include_incident_routes
+
+# Import logging and monitoring
+from logging_config import (
+    setup_logging,
+    setup_sentry,
+    RequestLoggingMiddleware,
+    PerformanceMonitoringMiddleware,
+    get_metrics,
+    lifespan as monitoring_lifespan,
+    logger,
+    CONTENT_TYPE_LATEST
+)
+
+# Import Supabase database operations
+from supabase_db import (
+    create_status_check,
+    get_all_status_checks,
+    check_database_health,
+    close_supabase
+)
 
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
 
-# MongoDB connection
-mongo_url = os.environ['MONGO_URL']
-client = AsyncIOMotorClient(mongo_url)
-db = client[os.environ['DB_NAME']]
+# Setup logging and monitoring
+setup_logging()
+setup_sentry()
 
-# Create the main app without a prefix
-app = FastAPI()
+# Create the main app with lifespan
+app = FastAPI(
+    title="Emergency Response API",
+    description="API for emergency incident reporting and management",
+    version="1.0.0",
+    lifespan=monitoring_lifespan
+)
 
 # Create a router with the /api prefix
 api_router = APIRouter(prefix="/api")
@@ -28,7 +56,7 @@ api_router = APIRouter(prefix="/api")
 
 # Define Models
 class StatusCheck(BaseModel):
-    model_config = ConfigDict(extra="ignore")  # Ignore MongoDB's _id field
+    model_config = ConfigDict(extra="ignore")
     
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     client_name: str
@@ -37,37 +65,126 @@ class StatusCheck(BaseModel):
 class StatusCheckCreate(BaseModel):
     client_name: str
 
+# Incident Report Models
+class LocationData(BaseModel):
+    lat: Optional[float] = None
+    lon: Optional[float] = None
+
+class IncidentReport(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    incidentType: str
+    fullName: str
+    phoneNumber: Optional[str] = ""
+    description: str
+    images: List[str] = []
+    location: Optional[LocationData] = None
+    address: Optional[str] = ""
+    timestamp: str
+    status: str = "submitted"
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+class IncidentReportCreate(BaseModel):
+    incidentType: str
+    fullName: str
+    phoneNumber: Optional[str] = ""
+    description: str
+    images: List[str] = []
+    location: Optional[LocationData] = None
+    address: Optional[str] = ""
+    timestamp: str
+    status: str = "submitted"
+
+@asynccontextmanager
+async def app_lifespan(app):
+    # Startup: Nothing needed for Supabase (tables created via SQL)
+    logger.info("Application starting up with Supabase database")
+    # Run monitoring lifespan
+    async with monitoring_lifespan(app):
+        yield
+    # Shutdown: Close Supabase connection
+    close_supabase()
+    logger.info("Application shut down")
+
 # Add your routes to the router instead of directly to app
 @api_router.get("/")
 async def root():
     return {"message": "Hello World"}
 
 @api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.model_dump()
-    status_obj = StatusCheck(**status_dict)
+async def create_status_check_endpoint(input: StatusCheckCreate):
+    status_obj = StatusCheck(client_name=input.client_name)
     
-    # Convert to dict and serialize datetime to ISO string for MongoDB
-    doc = status_obj.model_dump()
-    doc['timestamp'] = doc['timestamp'].isoformat()
+    # Prepare data for Supabase
+    doc = {
+        "id": status_obj.id,
+        "client_name": status_obj.client_name,
+        "timestamp": status_obj.timestamp.isoformat()
+    }
     
-    _ = await db.status_checks.insert_one(doc)
+    await create_status_check(doc)
     return status_obj
 
 @api_router.get("/status", response_model=List[StatusCheck])
 async def get_status_checks():
-    # Exclude MongoDB's _id field from the query results
-    status_checks = await db.status_checks.find({}, {"_id": 0}).to_list(1000)
+    status_checks = await get_all_status_checks()
     
     # Convert ISO string timestamps back to datetime objects
+    result = []
     for check in status_checks:
-        if isinstance(check['timestamp'], str):
-            check['timestamp'] = datetime.fromisoformat(check['timestamp'])
+        result.append(StatusCheck(
+            id=check['id'],
+            client_name=check['client_name'],
+            timestamp=datetime.fromisoformat(check['timestamp'].replace('Z', '+00:00')) if isinstance(check['timestamp'], str) else check['timestamp']
+        ))
     
-    return status_checks
+    return result
+
+@api_router.get("/health")
+async def health_check():
+    """Enhanced health check endpoint with system metrics."""
+    try:
+        # Check database connection
+        db_healthy = await check_database_health()
+        db_status = "healthy" if db_healthy else "unhealthy"
+    except Exception as e:
+        logger.error(f"Database health check failed: {e}")
+        db_status = "unhealthy"
+
+    import psutil
+    health_data = {
+        "status": "healthy" if db_status == "healthy" else "unhealthy",
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "services": {
+            "database": db_status,
+            "api": "healthy"
+        },
+        "system": {
+            "cpu_percent": psutil.cpu_percent(interval=1),
+            "memory_percent": psutil.virtual_memory().percent,
+            "disk_usage": psutil.disk_usage('/').percent
+        },
+        "version": "1.0.0"
+    }
+
+    logger.info("Health check performed", extra={"health_status": health_data["status"]})
+    return health_data
+
+@app.get("/metrics")
+async def metrics():
+    """Prometheus metrics endpoint."""
+    return PlainTextResponse(
+        get_metrics(),
+        media_type=CONTENT_TYPE_LATEST
+    )
 
 # Include the router in the main app
 app.include_router(api_router)
+
+# Include authentication and incident management routes
+include_auth_routes(app)
+include_incident_routes(app)
 
 app.add_middleware(
     CORSMiddleware,
@@ -77,13 +194,11 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
-logger = logging.getLogger(__name__)
+# Add monitoring middleware
+app.add_middleware(PerformanceMonitoringMiddleware)
+app.add_middleware(RequestLoggingMiddleware)
+
 
 @app.on_event("shutdown")
 async def shutdown_db_client():
-    client.close()
+    close_supabase()
