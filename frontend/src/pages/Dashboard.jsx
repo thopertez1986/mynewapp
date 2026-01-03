@@ -92,7 +92,7 @@ const Dashboard = () => {
     <div className="min-h-screen bg-gradient-to-br from-blue-950 via-blue-900 to-blue-950">
       <Header title="Dashboard" subtitle="Quick Access Menu" />
 
-      <main className="px-4 pt-24 pb-24">
+      <main className="px-4 pt-24 pb-24 max-w-md mx-auto w-full">
         {/* Full width buttons for AI Assistant and Emergency Hotline */}
         <div className="space-y-2 mb-4">
           {aiAssistantItem && (
