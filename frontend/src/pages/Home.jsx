@@ -33,7 +33,7 @@ const Home = () => {
       <Header subtitle="Emergency Preparedness" />
 
       {/* Main Content */}
-      <main className="relative flex-1 flex flex-col px-4 pt-4 pb-24 overflow-auto">
+      <main className="relative flex-1 flex flex-col px-4 pt-4 pb-24 overflow-auto max-w-md mx-auto w-full">
         {/* Weather Widget */}
         <div className="mb-6">
           <WeatherWidget lat={13.0293} lon={123.445} />
