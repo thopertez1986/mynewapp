@@ -22,6 +22,7 @@ const Login = () => {
     password: ''
   });
   const [loading, setLoading] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
 
   const { login, loginWithGoogle } = useAuth();
   const navigate = useNavigate();
