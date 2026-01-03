@@ -314,7 +314,7 @@ const GeoTagCamera = () => {
   // Captured image preview
   if (capturedImage) {
     return (
-      <div className="min-h-screen bg-gradient-to-br from-blue-950 via-blue-900 to-blue-950 mt-2">
+      <div className="min-h-screen bg-gradient-to-br from-blue-950 via-blue-900 to-blue-950 mt-2 max-w-md mx-auto">
         <main className="px-4 pt-4 pb-24">
           <div className="relative rounded-2xl overflow-hidden mb-4">
             <img src={capturedImage} alt="Captured" className="w-full" />
